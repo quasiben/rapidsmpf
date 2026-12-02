@@ -31,6 +31,8 @@ inline const std::unordered_map<std::string, std::string> DEFAULTS{
     {"pinned_max_pool_size", "80%"},
     {"spill_device_limit", "80%"},
     {"spill_host_limit", "disabled"},
+    {"spill_device_headroom", "0"},
+    {"spill_host_headroom", "0"},
     {"periodic_spill_check", "1ms"},
     {"num_streams", "16"},
     {"num_streaming_threads", "1"},

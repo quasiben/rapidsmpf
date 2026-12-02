@@ -9,6 +9,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include <unistd.h>
@@ -139,7 +140,8 @@ std::shared_ptr<BufferResource> BufferResource::from_options(
 ) {
     auto pinned_pool_properties = pinned_pool_properties_from_options(options);
     auto memory_limits = memory_limits_from_options(options, pinned_pool_properties);
-    return create(
+    auto const spill_headroom = spill_headroom_from_options(options, memory_limits);
+    auto br = create(
         std::move(mr),
         std::move(pinned_pool_properties),
         std::move(memory_limits),
@@ -151,6 +153,10 @@ std::shared_ptr<BufferResource> BufferResource::from_options(
         allow_overbooking_by_default_from_options(options),
         max_reservation_events_from_options(options)
     );
+    for (auto const& [mem_type, headroom] : spill_headroom) {
+        br->spill_manager().set_periodic_spill_headroom(mem_type, headroom);
+    }
+    return br;
 }
 
 bool BufferResource::is_reservable(MemoryType mem_type) const noexcept {
@@ -605,6 +611,38 @@ std::unordered_map<MemoryType, std::int64_t> memory_limits_from_options(
             safe_cast<std::int64_t>(*pinned_pool_properties->max_pool_size);
     }
     return ret;
+}
+
+std::unordered_map<MemoryType, std::int64_t> spill_headroom_from_options(
+    config::Options options,
+    std::unordered_map<MemoryType, std::int64_t> const& memory_limits
+) {
+    auto const headroom = [&](std::string const& key, MemoryType mem_type) {
+        return options.get<std::int64_t>(key, [&](auto const& s) -> std::int64_t {
+            auto const limit = memory_limits.find(mem_type);
+            if (limit == memory_limits.end() || limit->second <= 0) {
+                // Without a limit the memory type never runs short of headroom. Still
+                // parse the value, against a dummy total, so that a malformed one is
+                // reported.
+                std::ignore = parse_nbytes_or_percent(s, 1.0);
+                return 0;
+            }
+            auto const ret = safe_cast<std::int64_t>(
+                parse_nbytes_or_percent(s, safe_cast<double>(limit->second))
+            );
+            RAPIDSMPF_EXPECTS(
+                ret == 0 || ret < limit->second,
+                key + " must be smaller than the limit of "
+                    + std::string{to_string(mem_type)} + " memory",
+                std::invalid_argument
+            );
+            return ret;
+        });
+    };
+    return {
+        {MemoryType::DEVICE, headroom("spill_device_headroom", MemoryType::DEVICE)},
+        {MemoryType::HOST, headroom("spill_host_headroom", MemoryType::HOST)},
+    };
 }
 
 std::optional<Duration> periodic_spill_check_from_options(config::Options options) {

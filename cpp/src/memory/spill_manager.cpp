@@ -65,9 +65,25 @@ SpillManager::SpillManager(
     }
 }
 
+void SpillManager::set_periodic_spill_headroom(
+    MemoryType mem_type, std::int64_t headroom
+) {
+    expect_spillable(mem_type);
+    RAPIDSMPF_EXPECTS(
+        headroom >= 0,
+        "the periodic spill headroom cannot be negative",
+        std::invalid_argument
+    );
+    periodic_spill_headroom_[mem_type].store(headroom, std::memory_order_relaxed);
+}
+
+std::int64_t SpillManager::periodic_spill_headroom(MemoryType mem_type) const noexcept {
+    return periodic_spill_headroom_[mem_type].load(std::memory_order_relaxed);
+}
+
 void SpillManager::periodic_spill(MemoryType mem_type, std::size_t& failures) noexcept {
     try {
-        std::ignore = spill_to_make_headroom(0, mem_type);
+        std::ignore = spill_to_make_headroom(periodic_spill_headroom(mem_type), mem_type);
     } catch (...) {
         // A spill function threw, e.g. because a buffer could not be allocated in the
         // memory type it spills to. The spill functions leave data they could not move

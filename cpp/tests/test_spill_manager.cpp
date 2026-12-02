@@ -565,6 +565,87 @@ TEST(SpillManager, PeriodicSpillMakesHeadroomInHost) {
     manager.remove_spill_function(fid);
 }
 
+TEST(SpillManager, PeriodicSpillKeepsTheConfiguredHeadroom) {
+    // Only HOST has a limit, so only HOST can fall short of its headroom.
+    auto br = BufferResource::create(
+        rmm::mr::get_current_device_resource_ref(),
+        PinnedMemoryDisabled,
+        {{MemoryType::HOST, 10_KiB}},
+        std::chrono::milliseconds{1}
+    );
+    auto& manager = br->spill_manager();
+    EXPECT_EQ(manager.periodic_spill_headroom(MemoryType::HOST), 0);
+    manager.set_periodic_spill_headroom(
+        MemoryType::HOST, static_cast<std::int64_t>(4_KiB)
+    );
+    EXPECT_EQ(
+        manager.periodic_spill_headroom(MemoryType::HOST),
+        static_cast<std::int64_t>(4_KiB)
+    );
+    EXPECT_EQ(manager.periodic_spill_headroom(MemoryType::DEVICE), 0);
+
+    // A spill function that simulates freeing HOST memory by raising its limit.
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t host_spilled{0};
+    bool spilled_other_type{false};
+    auto const fid = manager.add_spill_function(
+        [&](std::size_t amount, MemoryType mem_type) -> std::size_t {
+            if (mem_type != MemoryType::HOST) {
+                std::lock_guard lock(mutex);
+                spilled_other_type = true;
+                return 0;
+            }
+            br->set_memory_limit(
+                mem_type, br->memory_available(mem_type) + safe_cast<std::int64_t>(amount)
+            );
+            {
+                std::lock_guard lock(mutex);
+                host_spilled += amount;
+            }
+            cv.notify_all();
+            return amount;
+        },
+        /* priority = */ 0
+    );
+
+    // Reserve 8 KiB of the 10 KiB limit. HOST isn't overbooked, but the 2 KiB left are
+    // 2 KiB short of the headroom. Nothing spills that except the periodic thread.
+    auto [reservation, overbooking] =
+        br->reserve(MemoryType::HOST, 8_KiB, AllowOverbooking::NO);
+    EXPECT_EQ(overbooking, 0u);
+    EXPECT_EQ(reservation.size(), 8_KiB);
+
+    {
+        std::unique_lock lock(mutex);
+        EXPECT_TRUE(cv.wait_for(lock, std::chrono::seconds{30}, [&] {
+            return host_spilled > 0;
+        }));
+        EXPECT_EQ(host_spilled, 2_KiB);
+        EXPECT_FALSE(spilled_other_type);
+    }
+    EXPECT_GE(
+        br->memory_available_for_reservation(MemoryType::HOST),
+        static_cast<std::int64_t>(4_KiB)
+    );
+
+    manager.remove_spill_function(fid);
+}
+
+TEST(SpillManager, PeriodicSpillHeadroomRejectsInvalidArguments) {
+    auto br = br_at_device_limit().first;
+    auto& manager = br->spill_manager();
+
+    // DISK cannot be spilled, so it cannot have headroom either.
+    EXPECT_THROW(
+        manager.set_periodic_spill_headroom(MemoryType::DISK, 1), std::invalid_argument
+    );
+    EXPECT_THROW(
+        manager.set_periodic_spill_headroom(MemoryType::HOST, -1), std::invalid_argument
+    );
+    EXPECT_EQ(manager.periodic_spill_headroom(MemoryType::HOST), 0);
+}
+
 TEST(SpillManager, PeriodicSpillSurvivesAThrowingSpillFunction) {
     constexpr int num_failures = 3;
     testing::internal::CaptureStderr();

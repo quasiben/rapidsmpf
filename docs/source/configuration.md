@@ -172,6 +172,27 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     OS and any other untracked host allocations. Since `pinned_max_pool_size`
     defaults to 80%, lower it when setting this limit with `pinned_memory` enabled.
 
+- **`spill_device_headroom`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_DEVICE_HEADROOM`
+  - **Default**: `0`
+  - **Description**: Device memory the periodic spill check (see
+    `periodic_spill_check`) keeps free below `spill_device_limit`. By default the
+    check only spills what device memory is over its limit by, which leaves it
+    exactly at the limit. Allocations that neither spill nor overbook then find no
+    room: the receive buffers of a shuffle wait for `memory_reserve_timeout` and are
+    forced through one at a time. With a headroom, the check spills until that much
+    memory is available for reservation. Accepts byte counts (e.g. `"8GiB"`) or a
+    percentage of `spill_device_limit` (e.g. `"10%"`), and must be smaller than the
+    limit.
+
+- **`spill_host_headroom`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_HOST_HEADROOM`
+  - **Default**: `0`
+  - **Description**: Pageable host memory the periodic spill check keeps free below
+    `spill_host_limit`, by spilling host data to disk (if `disk_spill_dir` is set).
+    Same format and purpose as `spill_device_headroom`, relative to
+    `spill_host_limit`. Has no effect while `spill_host_limit` is unbounded.
+
 - **`periodic_spill_check`**
   - **Environment Variable**: `RAPIDSMPF_PERIODIC_SPILL_CHECK`
   - **Default**: `1ms`

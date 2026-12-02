@@ -78,6 +78,8 @@ class SpillManager {
      * reported by the buffer resource, making headroom in every addressable memory type
      * (see `ADDRESSABLE_MEMORY_TYPES`). The value of `periodic_spill_check` is used as
      * the pause between checks. If `std::nullopt`, no periodic spill check is performed.
+     * By default the check only spills what a memory type is over its limit by. Use
+     * `set_periodic_spill_headroom()` to keep memory free below the limit.
      * If a spill function throws during a periodic check, the error is reported on
      * `std::cerr` and the thread keeps running, so the next check retries. The in-tree
      * spill functions leave a buffer they fail to move where it is, except for streaming
@@ -165,6 +167,40 @@ class SpillManager {
     );
 
     /**
+     * @brief Set the headroom the periodic spill check keeps free in a memory type.
+     *
+     * With the default headroom of zero, the periodic spill check only spills what a
+     * memory type is over its limit by, which leaves the memory type exactly at its
+     * limit. Allocations that neither spill nor overbook, such as the receive buffers
+     * of a `communicator::MetadataPayloadExchange`, then find no room until something
+     * else frees memory. With a positive headroom, the periodic spill check spills
+     * until `headroom` bytes are available for reservation (see
+     * `BufferResource::memory_available_for_reservation()`).
+     *
+     * Has no effect without a periodic spill check, or on a memory type without a
+     * limit. May be called at any time, from any thread.
+     *
+     * @param mem_type The memory type to keep headroom in.
+     * @param headroom The headroom in bytes.
+     *
+     * @throws std::invalid_argument if @p mem_type has no lower memory type to spill
+     * into, i.e. `MemoryType::DISK`, or if @p headroom is negative.
+     */
+    void set_periodic_spill_headroom(MemoryType mem_type, std::int64_t headroom);
+
+    /**
+     * @brief Get the headroom the periodic spill check keeps free in a memory type.
+     *
+     * @param mem_type The memory type.
+     * @return The headroom in bytes, zero by default.
+     *
+     * @see set_periodic_spill_headroom()
+     */
+    [[nodiscard]] std::int64_t periodic_spill_headroom(
+        MemoryType mem_type
+    ) const noexcept;
+
+    /**
      * @brief Whether a spill that frees @p mem_type is executing right now.
      *
      * Spills freeing other memory types are not counted. Does not block on any lock.
@@ -216,6 +252,7 @@ class SpillManager {
     void periodic_spill(MemoryType mem_type, std::size_t& failures) noexcept;
 
     std::optional<detail::PausableThreadLoop> periodic_spill_thread_;
+    PerMemoryType<std::atomic<std::int64_t>> periodic_spill_headroom_{};
     PerMemoryType<std::atomic<int>> spills_in_flight_{};
     PerMemoryType<std::atomic<std::uint64_t>> spill_generation_{};
 };

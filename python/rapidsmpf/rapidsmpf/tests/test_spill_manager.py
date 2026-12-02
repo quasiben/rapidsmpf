@@ -123,6 +123,22 @@ def test_periodic_spill_check(
     assert track_spilled[0] > 1
 
 
+def test_periodic_spill_headroom(
+    device_mr: rmm.mr.CudaMemoryResource,
+) -> None:
+    br = BufferResource(device_mr, periodic_spill_check=None)
+    spill_manager = br.spill_manager
+    assert spill_manager.periodic_spill_headroom(MemoryType.HOST) == 0
+    spill_manager.set_periodic_spill_headroom(MemoryType.HOST, 1024)
+    assert spill_manager.periodic_spill_headroom(MemoryType.HOST) == 1024
+    assert spill_manager.periodic_spill_headroom(MemoryType.DEVICE) == 0
+
+    with pytest.raises(ValueError):
+        spill_manager.set_periodic_spill_headroom(MemoryType.DISK, 1)
+    with pytest.raises(ValueError):
+        spill_manager.set_periodic_spill_headroom(MemoryType.HOST, -1)
+
+
 def test_reserve_device_memory_and_spill(
     device_mr: rmm.mr.CudaMemoryResource,
 ) -> None:

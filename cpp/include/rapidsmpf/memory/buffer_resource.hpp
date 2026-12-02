@@ -931,6 +931,28 @@ std::unordered_map<MemoryType, std::int64_t> memory_limits_from_options(
 );
 
 /**
+ * @brief Parse the `spill_device_headroom` and `spill_host_headroom` parameters from
+ * configuration options.
+ *
+ * Each is a byte count or a percentage of the limit of its memory type in
+ * @p memory_limits. A memory type without a limit gets no headroom.
+ *
+ * @param options Configuration options.
+ * @param memory_limits Memory limits in bytes, typically from
+ * `memory_limits_from_options()`.
+ * @return The headroom in bytes per `MemoryType`, with an entry for
+ * `MemoryType::DEVICE` and one for `MemoryType::HOST`. See
+ * `SpillManager::set_periodic_spill_headroom()`.
+ *
+ * @throws std::invalid_argument if a headroom is not smaller than the limit of its
+ * memory type.
+ */
+std::unordered_map<MemoryType, std::int64_t> spill_headroom_from_options(
+    config::Options options,
+    std::unordered_map<MemoryType, std::int64_t> const& memory_limits
+);
+
+/**
  * @brief Get the `periodic_spill_check` parameter from configuration options.
  *
  * @param options Configuration options.

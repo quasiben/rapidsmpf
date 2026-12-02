@@ -443,16 +443,18 @@ cdef class BufferResource:
         # means pinned host memory is disabled.
         cdef optional[cpp_PinnedPoolProperties] props
         cdef unordered_map[MemoryType, int64_t] limits
+        cdef unordered_map[MemoryType, int64_t] headroom
         with nogil:
             props = pinned_pool_properties_from_options(options._handle)
             limits = cpp_memory_limits_from_options(options._handle, props)
+            headroom = cpp_spill_headroom_from_options(options._handle, limits)
         pinned_pool_properties = (
             create_pinned_pool_properties_from_cpp(props.value())
             if props.has_value() else None
         )
         memory_limits = {kv.first: kv.second for kv in limits}
 
-        return cls(
+        cdef BufferResource br = cls(
             device_mr=mr,
             pinned_pool_properties=pinned_pool_properties,
             memory_limits=memory_limits,
@@ -466,6 +468,9 @@ cdef class BufferResource:
             ),
             max_reservation_events=max_reservation_events_from_options(options),
         )
+        for kv in headroom:
+            br.spill_manager.set_periodic_spill_headroom(kv.first, kv.second)
+        return br
 
     def __dealloc__(self):
         """
@@ -974,6 +979,12 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
         "rapidsmpf::memory_limits_from_options"(
             cpp_Options options,
             const optional[cpp_PinnedPoolProperties]& pinned_pool_properties,
+        ) except +ex_handler
+
+    cdef unordered_map[MemoryType, int64_t] cpp_spill_headroom_from_options \
+        "rapidsmpf::spill_headroom_from_options"(
+            cpp_Options options,
+            const unordered_map[MemoryType, int64_t]& memory_limits,
         ) except +ex_handler
 
     cdef optional[cpp_Duration] cpp_periodic_spill_check_from_options \

@@ -204,3 +204,45 @@ cdef class SpillManager:
         with nogil:
             ret = deref(self._handle).spill(amount, mt)
         return ret
+
+    def set_periodic_spill_headroom(self, MemoryType mem_type, int64_t headroom):
+        """
+        Set the headroom the periodic spill check keeps free in a memory type.
+
+        With the default headroom of zero, the periodic spill check only spills what
+        a memory type is over its limit by, which leaves the memory type exactly at
+        its limit. With a positive headroom, it spills until ``headroom`` bytes are
+        available for reservation.
+
+        Parameters
+        ----------
+        mem_type
+            The memory type to keep headroom in.
+        headroom
+            The headroom in bytes.
+
+        Raises
+        ------
+        ValueError
+            If ``mem_type`` cannot be spilled, e.g. ``MemoryType.DISK``, or if
+            ``headroom`` is negative.
+        """
+        self._valid_buffer_resource()
+        with nogil:
+            deref(self._handle).set_periodic_spill_headroom(mem_type, headroom)
+
+    def periodic_spill_headroom(self, MemoryType mem_type):
+        """
+        Get the headroom the periodic spill check keeps free in a memory type.
+
+        Parameters
+        ----------
+        mem_type
+            The memory type.
+
+        Returns
+        -------
+        The headroom in bytes, zero by default.
+        """
+        self._valid_buffer_resource()
+        return deref(self._handle).periodic_spill_headroom(mem_type)

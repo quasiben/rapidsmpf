@@ -770,6 +770,72 @@ TEST(OptionsTest, MemoryLimitsFromOptionsWiresHostAndPinned) {
     EXPECT_EQ(limits.at(MemoryType::PINNED_HOST), 4_MiB);
 }
 
+TEST(OptionsTest, SpillHeadroomFromOptionsDefaultsToZero) {
+    auto const limits = memory_limits_from_options(Options{}, PinnedMemoryDisabled);
+    auto const headroom = spill_headroom_from_options(Options{}, limits);
+    EXPECT_EQ(headroom.size(), 2);
+    EXPECT_EQ(headroom.at(MemoryType::DEVICE), 0);
+    EXPECT_EQ(headroom.at(MemoryType::HOST), 0);
+}
+
+TEST(OptionsTest, SpillHeadroomFromOptionsParsesBytesAndPercentOfTheLimit) {
+    std::unordered_map<std::string, std::string> strings = {
+        {"spill_device_headroom", "1GiB"}, {"spill_host_headroom", "25%"}
+    };
+    std::unordered_map<MemoryType, std::int64_t> const limits = {
+        {MemoryType::DEVICE, 8_GiB}, {MemoryType::HOST, 4_GiB}
+    };
+    auto const headroom = spill_headroom_from_options(Options{strings}, limits);
+    EXPECT_EQ(headroom.at(MemoryType::DEVICE), static_cast<std::int64_t>(1_GiB));
+    EXPECT_EQ(headroom.at(MemoryType::HOST), static_cast<std::int64_t>(1_GiB));
+}
+
+TEST(OptionsTest, SpillHeadroomFromOptionsIgnoresMemoryTypesWithoutALimit) {
+    std::unordered_map<std::string, std::string> strings = {
+        {"spill_host_headroom", "1GiB"}
+    };
+    std::unordered_map<MemoryType, std::int64_t> const limits = {
+        {MemoryType::DEVICE, 8_GiB}
+    };
+    auto const headroom = spill_headroom_from_options(Options{strings}, limits);
+    EXPECT_EQ(headroom.at(MemoryType::HOST), 0);
+}
+
+TEST(OptionsTest, SpillHeadroomFromOptionsRejectsHeadroomNotBelowTheLimit) {
+    std::unordered_map<std::string, std::string> strings = {
+        {"spill_device_headroom", "100%"}
+    };
+    std::unordered_map<MemoryType, std::int64_t> const limits = {
+        {MemoryType::DEVICE, 8_GiB}
+    };
+    EXPECT_THROW(
+        std::ignore = spill_headroom_from_options(Options{strings}, limits),
+        std::invalid_argument
+    );
+}
+
+TEST(OptionsTest, BufferResourceFromOptionsWiresSpillHeadroom) {
+    std::unordered_map<std::string, std::string> strings = {
+        {"spill_device_limit", "1GiB"},
+        {"spill_device_headroom", "25%"},
+        {"spill_host_limit", "2GiB"},
+        {"spill_host_headroom", "1MiB"},
+    };
+    config::Options opts(strings);
+    rmm::mr::cuda_memory_resource cuda_mr;
+    auto br = BufferResource::from_options(cuda_mr, opts);
+
+    auto const& manager = br->spill_manager();
+    EXPECT_EQ(
+        manager.periodic_spill_headroom(MemoryType::DEVICE),
+        static_cast<std::int64_t>(256_MiB)
+    );
+    EXPECT_EQ(
+        manager.periodic_spill_headroom(MemoryType::HOST),
+        static_cast<std::int64_t>(1_MiB)
+    );
+}
+
 TEST(OptionsTest, BufferResourceFromOptionsWiresPinnedPoolLimit) {
     if (!is_pinned_memory_resources_supported()) {
         GTEST_SKIP() << "Pinned memory not supported on this system";

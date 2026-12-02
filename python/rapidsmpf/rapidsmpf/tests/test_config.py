@@ -526,6 +526,22 @@ def test_buffer_resource_from_options_creates_instance_with_explicit_options() -
     assert br.memory_available(MemoryType.HOST) == 2 * 1024**3
 
 
+def test_buffer_resource_from_options_wires_spill_headroom() -> None:
+    opts = Options(
+        {
+            "spill_device_limit": "1GiB",
+            "spill_device_headroom": "25%",
+            "spill_host_limit": "2GiB",
+            "spill_host_headroom": "1MiB",
+        }
+    )
+    br = BufferResource.from_options(rmm.mr.CudaMemoryResource(), opts)
+
+    spill_manager = br.spill_manager
+    assert spill_manager.periodic_spill_headroom(MemoryType.DEVICE) == 256 * 1024**2
+    assert spill_manager.periodic_spill_headroom(MemoryType.HOST) == 1024**2
+
+
 def test_buffer_resource_from_options_uses_default_when_options_empty() -> None:
     opts = Options()
     br = BufferResource.from_options(rmm.mr.CudaMemoryResource(), opts)
