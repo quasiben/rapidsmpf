@@ -27,7 +27,8 @@ Buffer::Buffer(
     : size{host_buffer ? host_buffer->size() : 0},
       mem_type_{mem_type},
       storage_{std::move(host_buffer)},
-      stream_{stream} {
+      stream_{stream},
+      storage_size_{size} {
     RAPIDSMPF_EXPECTS(
         std::get<HostBufferT>(storage_) != nullptr,
         "the host_buffer cannot be NULL",
@@ -42,10 +43,43 @@ Buffer::Buffer(
     latest_write_event_.record(stream_);
 }
 
+Buffer::Buffer(
+    std::unique_ptr<HostBuffer> host_buffer,
+    cuda::stream_ref stream,
+    MemoryType mem_type,
+    std::size_t logical_size,
+    SpillCompressionAlgo algo
+)
+    : size{logical_size},
+      mem_type_{mem_type},
+      storage_{std::move(host_buffer)},
+      stream_{stream},
+      storage_size_{
+          std::get<HostBufferT>(storage_) ? std::get<HostBufferT>(storage_)->size() : 0
+      },
+      compression_algo_{algo} {
+    RAPIDSMPF_EXPECTS(
+        std::get<HostBufferT>(storage_) != nullptr,
+        "the host_buffer cannot be NULL",
+        std::invalid_argument
+    );
+    RAPIDSMPF_EXPECTS(
+        contains(host_buffer_types, mem_type_),
+        "memory type is not suitable for a host buffer",
+        std::logic_error
+    );
+    RAPIDSMPF_EXPECTS(
+        algo != SpillCompressionAlgo::NONE,
+        "a compressed buffer needs a compression algorithm",
+        std::invalid_argument
+    );
+}
+
 Buffer::Buffer(std::unique_ptr<rmm::device_buffer> device_buffer, MemoryType mem_type)
     : size{device_buffer ? device_buffer->size() : 0},
       mem_type_{mem_type},
-      storage_{std::move(device_buffer)} {
+      storage_{std::move(device_buffer)},
+      storage_size_{size} {
     RAPIDSMPF_EXPECTS(
         std::get<DeviceBufferT>(storage_) != nullptr,
         "the device buffer cannot be NULL",
@@ -64,10 +98,36 @@ Buffer::Buffer(std::unique_ptr<DiskBuffer> disk_buffer, cuda::stream_ref stream)
     : size{disk_buffer ? disk_buffer->size() : 0},
       mem_type_{MemoryType::DISK},
       storage_{std::move(disk_buffer)},
-      stream_{stream} {
+      stream_{stream},
+      storage_size_{size} {
     RAPIDSMPF_EXPECTS(
         std::get<DiskBufferT>(storage_) != nullptr,
         "the disk buffer cannot be NULL",
+        std::invalid_argument
+    );
+    latest_write_event_.record(stream_);
+}
+
+Buffer::Buffer(
+    std::unique_ptr<DiskBuffer> disk_buffer,
+    cuda::stream_ref stream,
+    std::size_t storage_size,
+    SpillCompressionAlgo algo
+)
+    : size{disk_buffer ? disk_buffer->size() : 0},
+      mem_type_{MemoryType::DISK},
+      storage_{std::move(disk_buffer)},
+      stream_{stream},
+      storage_size_{storage_size},
+      compression_algo_{algo} {
+    RAPIDSMPF_EXPECTS(
+        std::get<DiskBufferT>(storage_) != nullptr,
+        "the disk buffer cannot be NULL",
+        std::invalid_argument
+    );
+    RAPIDSMPF_EXPECTS(
+        algo != SpillCompressionAlgo::NONE,
+        "a compressed buffer needs a compression algorithm",
         std::invalid_argument
     );
     latest_write_event_.record(stream_);
@@ -94,6 +154,14 @@ std::byte const* Buffer::data() const {
 
 std::byte* Buffer::exclusive_data_access() {
     RAPIDSMPF_EXPECTS(is_latest_write_done(), "the latest write isn't done");
+    // Non-stream-aware consumers (MPI, UCXX, host I/O) read `size` raw bytes, which a
+    // compressed buffer cannot provide. See spill_compression.hpp.
+    RAPIDSMPF_EXPECTS(
+        !is_compressed(),
+        "exclusive_data_access() on a compressed buffer; decompress it first with "
+        "BufferResource::ensure_memory_type()/move()",
+        std::logic_error
+    );
 
     bool expected = false;
     RAPIDSMPF_EXPECTS(
@@ -197,6 +265,14 @@ void buffer_copy(
         return;
     }
     RAPIDSMPF_EXPECTS(statistics != nullptr, "the statistics pointer cannot be NULL");
+    // A compressed buffer stores `storage_size()` bytes that are not the payload, so a
+    // byte copy of `size` bytes would read past the storage or copy garbage. Only
+    // `BufferResource::move()` handles compressed buffers (see spill_compression.hpp).
+    RAPIDSMPF_EXPECTS(
+        !src.is_compressed() && !dst.is_compressed(),
+        "buffer_copy() cannot operate on a compressed buffer; use BufferResource::move()",
+        std::logic_error
+    );
 
     auto const src_is_disk = src.mem_type() == MemoryType::DISK;
     auto const dst_is_disk = dst.mem_type() == MemoryType::DISK;

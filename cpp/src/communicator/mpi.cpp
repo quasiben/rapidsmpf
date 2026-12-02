@@ -282,6 +282,12 @@ std::unique_ptr<Communicator::Future> MPI::send(
     throw_if_aborted();
     RAPIDSMPF_EXPECTS(msg != nullptr, "msg buffer cannot be null", std::invalid_argument);
     RAPIDSMPF_EXPECTS(msg->is_latest_write_done(), "msg must be ready", std::logic_error);
+    // EXPERIMENTAL spill compression: the payload of a compressed buffer is not its
+    // `size` raw bytes. Callers must decompress them first with
+    // `BufferResource::ensure_memory_type()`.
+    RAPIDSMPF_EXPECTS(
+        !msg->is_compressed(), "cannot send a compressed buffer", std::logic_error
+    );
     MPI_Request req;
     ByteMessageType const msg_type{msg->size};
     RAPIDSMPF_MPI(

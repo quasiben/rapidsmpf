@@ -121,6 +121,19 @@ void TagMetadataPayloadExchange::send(
 
     RAPIDSMPF_EXPECTS(!finished_, "send() called after finish()");
 
+    // EXPERIMENTAL spill compression: a payload that was spilled to host memory (or
+    // disk) while waiting to be sent may be compressed, which the communicators
+    // cannot send. `ensure_memory_type()` decompresses it (device round trip) and
+    // never re-compresses the result.
+    for (auto& message : messages) {
+        if (message->data() != nullptr && message->data()->is_compressed()) {
+            auto const dst = message->peer_rank();
+            message->set_data(br_->ensure_memory_type(
+                message->release_data(), sendable_memory_types(dst)
+            ));
+        }
+    }
+
     for (auto const& message : messages) {
         auto const dst = message->peer_rank();
         RAPIDSMPF_EXPECTS(

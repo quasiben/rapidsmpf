@@ -40,6 +40,12 @@ inline const std::unordered_map<std::string, std::string> DEFAULTS{
     {"log", "WARN"},
     {"ucxx_progress_mode", "thread-blocking"},
     {"disk_spill_dir", "false"},
+    // EXPERIMENTAL spill compression, see memory/spill_compression.hpp.
+    {"spill_compression", "false"},
+    {"spill_compression_algo", "lz4"},
+    {"spill_compression_min_bytes", "4MiB"},
+    {"spill_compression_max_ratio", "0.9"},
+    {"spill_compression_window_bytes", "64MiB"},
 };
 
 }  // namespace rapidsmpf::config

@@ -133,6 +133,7 @@ include(../cmake/thirdparty/get_rmm.cmake)
 include(../cmake/thirdparty/get_cuco.cmake)
 include(../cmake/thirdparty/get_cucascade.cmake)
 include(../cmake/thirdparty/get_kvikio.cmake)
+include(../cmake/thirdparty/get_nvcomp.cmake)
 
 if(RAPIDSMPF_HAVE_UCXX)
   rapids_find_package(
@@ -203,6 +204,7 @@ add_library(
   src/memory/reservation_events.cpp
   src/memory/scoped_memory_record.cpp
   src/memory/spill.cpp
+  src/memory/spill_compression.cpp
   src/memory/spill_manager.cpp
   src/disk/disk_resource.cpp
   src/disk/disk_buffer.cpp
@@ -313,6 +315,7 @@ target_link_libraries(
   PUBLIC rmm::rmm CCCL::CCCL kvikio::kvikio $<TARGET_NAME_IF_EXISTS:ucxx::ucxx>
          $<TARGET_NAME_IF_EXISTS:libcoro> CUDA::cudart_static
   PRIVATE cuco::cuco
+          nvcomp::nvcomp
           cuCascade::cucascade_topology_discovery
           $<$<BOOL:${RAPIDSMPF_HAVE_NUMA}>:numa>
           $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>

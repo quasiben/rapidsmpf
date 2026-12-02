@@ -28,6 +28,7 @@ dependencies:
 - ipython
 - libkvikio==27.2.*,>=0.0.0a0
 - libnuma
+- libnvcomp-dev
 - libpmix-devel >=5.0,<6.0
 - librmm==27.2.*,>=0.0.0a0
 - libucxx==0.54.*,>=0.0.0a0

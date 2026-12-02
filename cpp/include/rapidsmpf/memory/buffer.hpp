@@ -22,6 +22,7 @@
 #include <rapidsmpf/error.hpp>
 #include <rapidsmpf/memory/host_buffer.hpp>
 #include <rapidsmpf/memory/memory_type.hpp>
+#include <rapidsmpf/memory/spill_compression.hpp>
 #include <rapidsmpf/statistics.hpp>
 #include <rapidsmpf/utils/misc.hpp>
 
@@ -306,6 +307,40 @@ class Buffer {
      */
     [[nodiscard]] bool is_latest_write_done() const;
 
+    /**
+     * @brief Whether the stored bytes are compressed (EXPERIMENTAL spill compression).
+     *
+     * A compressed buffer keeps `size` equal to the logical (uncompressed) size while
+     * `storage_size()` bytes are actually stored. Only `HOST`, `PINNED_HOST` and `DISK`
+     * buffers can be compressed. The payload of a compressed buffer must only be
+     * accessed by `BufferResource::move()`, see `spill_compression.hpp`.
+     *
+     * @return True if the buffer holds compressed bytes.
+     */
+    [[nodiscard]] constexpr bool is_compressed() const noexcept {
+        return compression_algo_ != SpillCompressionAlgo::NONE;
+    }
+
+    /**
+     * @brief Number of bytes actually stored in memory or on disk.
+     *
+     * Equals `size` unless the buffer is compressed.
+     *
+     * @return The storage size in bytes.
+     */
+    [[nodiscard]] constexpr std::size_t storage_size() const noexcept {
+        return storage_size_;
+    }
+
+    /**
+     * @brief Codec of a compressed buffer, `SpillCompressionAlgo::NONE` otherwise.
+     *
+     * @return The codec.
+     */
+    [[nodiscard]] constexpr SpillCompressionAlgo compression_algo() const noexcept {
+        return compression_algo_;
+    }
+
     /// @brief Delete move and copy constructors and assignment operators.
     Buffer(Buffer&&) = delete;
     Buffer(Buffer const&) = delete;
@@ -377,6 +412,44 @@ class Buffer {
     Buffer(std::unique_ptr<DiskBuffer> disk_buffer, cuda::stream_ref stream);
 
     /**
+     * @brief Construct a compressed host Buffer (EXPERIMENTAL spill compression).
+     *
+     * @p host_buffer holds `host_buffer->size()` compressed bytes that decompress to
+     * @p logical_size bytes. `size` is set to @p logical_size.
+     *
+     * @param host_buffer Host storage with the compressed bytes. Must be non-null.
+     * @param stream CUDA stream to associate with the Buffer.
+     * @param mem_type `MemoryType::HOST` or `MemoryType::PINNED_HOST`.
+     * @param logical_size Uncompressed size in bytes.
+     * @param algo Codec, must not be `SpillCompressionAlgo::NONE`.
+     */
+    Buffer(
+        std::unique_ptr<HostBuffer> host_buffer,
+        cuda::stream_ref stream,
+        MemoryType mem_type,
+        std::size_t logical_size,
+        SpillCompressionAlgo algo
+    );
+
+    /**
+     * @brief Construct a compressed disk Buffer (EXPERIMENTAL spill compression).
+     *
+     * `size` is `disk_buffer->size()` (the logical size); the backing file holds
+     * @p storage_size compressed bytes.
+     *
+     * @param disk_buffer Disk storage. Must be non-null.
+     * @param stream CUDA stream associated with subsequent in-memory operations.
+     * @param storage_size Compressed size in bytes.
+     * @param algo Codec, must not be `SpillCompressionAlgo::NONE`.
+     */
+    Buffer(
+        std::unique_ptr<DiskBuffer> disk_buffer,
+        cuda::stream_ref stream,
+        std::size_t storage_size,
+        SpillCompressionAlgo algo
+    );
+
+    /**
      * @brief Throws if the buffer is currently locked by `exclusive_data_access()`.
      *
      * @throws std::logic_error If the buffer is locked.
@@ -426,6 +499,10 @@ class Buffer {
     cuda::stream_ref stream_{cudaStreamLegacy};
     CudaEvent latest_write_event_;
     std::atomic<bool> lock_;
+    /// Bytes actually stored; equals `size` unless compressed. See `storage_size()`.
+    std::size_t storage_size_;
+    /// Codec of the stored bytes; `NONE` for a raw buffer. See `is_compressed()`.
+    SpillCompressionAlgo compression_algo_{SpillCompressionAlgo::NONE};
 };
 
 /**
@@ -446,6 +523,9 @@ class Buffer {
  * @param src_offset Byte offset into the source buffer.
  *
  * @throws std::invalid_argument If the requested range is out of bounds.
+ * @throws std::logic_error If either buffer is compressed (see
+ * `Buffer::is_compressed()`); compressed buffers are only handled by
+ * `BufferResource::move()`.
  */
 void buffer_copy(
     std::shared_ptr<Statistics> statistics,

@@ -182,6 +182,7 @@ dependencies:
           - cuda-nvcc
           - cxx-compiler
           - libnuma
+          - libnvcomp-dev  # EXPERIMENTAL spill compression (memory/spill_compression.hpp)
           - libpmix-devel >=5.0,<6.0
           - openmpi >=5.0  # See <https://github.com/rapidsai/rapidsmpf/issues/17>
     specific:

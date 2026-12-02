@@ -195,3 +195,57 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     `spill_host_limit` is exceeded. With the default unbounded `spill_host_limit`,
     nothing is ever spilled to disk, so set `spill_host_limit` as well when you expect
     disk spilling.
+
+### Spill compression (experimental)
+
+These options enable an **experimental** feature: buffers are compressed on the GPU
+with nvCOMP right before they are spilled from device memory to pinned/pageable host
+memory or disk, and decompressed on the GPU when they are moved back. Host memory,
+disk space and host/disk I/O are then charged the compressed size (`Buffer.storage_size()`),
+while `Buffer.size` keeps the logical (uncompressed) size. Buffers are never sent
+compressed: a compressed buffer that has to be sent (or whose raw bytes are needed on
+the host) is first decompressed through a device round trip.
+
+- **`spill_compression`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_COMPRESSION`
+  - **Default**: `false`
+  - **Description**: Enable on-device compression of spilled buffers.
+
+- **`spill_compression_algo`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_COMPRESSION_ALGO`
+  - **Default**: `lz4`
+  - **Description**: nvCOMP codec used for spilled buffers. One of `lz4`, `cascaded`,
+    `ans`, `bitcomp`, `gdeflate`.
+
+- **`spill_compression_min_bytes`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_COMPRESSION_MIN_BYTES`
+  - **Default**: `4MiB`
+  - **Description**: Buffers smaller than this are spilled uncompressed. Accepts byte
+    counts (e.g. `"1MiB"`, `"512KB"`).
+
+- **`spill_compression_max_ratio`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_COMPRESSION_MAX_RATIO`
+  - **Default**: `0.9`
+  - **Description**: If the compressed size is at least this fraction of the original
+    size, the buffer is spilled uncompressed (the compression work is wasted but no
+    space is lost). Must be in `(0, 1]`.
+
+- **`spill_compression_window_bytes`**
+  - **Environment Variable**: `RAPIDSMPF_SPILL_COMPRESSION_WINDOW_BYTES`
+  - **Default**: `64MiB`
+  - **Description**: Buffers are compressed in independent windows of at most this
+    size, so the device memory a spill needs for compression (one window of
+    compressed output plus nvCOMP scratch, about 2.5x the window for LZ4) does not
+    grow with the buffer. Spills run
+    when the device is already full; if even that much cannot be allocated, the buffer
+    is spilled uncompressed and counted in `spill-compress-oom-fallback`. Minimum
+    `64KiB`.
+
+  Experiment-only behaviour: when one of these keys is absent from the options (for
+  example because the embedding application builds the options from a fixed list of
+  known keys), the corresponding environment variable is read directly before the
+  built-in default applies, and the resolved settings are printed once per process to
+  stderr as `[spill-compression] enabled=... algo=... min_bytes=... max_ratio=...`.
+  The statistics report gains `spill-compress-bytes-in`, `spill-compress-bytes-out`,
+  `spill-compress-bytes-skipped`, `spill-compress-time`, `spill-decompress-bytes-out`
+  and `spill-decompress-time`.

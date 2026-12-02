@@ -183,6 +183,11 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
      * retained between drains while recording. Further events are dropped and counted
      * in `ReservationEventBatch::dropped_event_count`. See
      * `max_reservation_events_from_options()`.
+     * @param spill_compression EXPERIMENTAL settings for compressing buffers on the
+     * device before they are spilled to host memory or disk, see
+     * `spill_compression.hpp`. `std::nullopt` (the default) resolves the settings from
+     * the `RAPIDSMPF_SPILL_COMPRESSION*` environment variables (experiment-only
+     * fallback), which yields "disabled" when none of them is set.
      * @return A newly constructed `BufferResource` owned by `std::shared_ptr`.
      * @throws std::runtime_error if `pinned_pool_properties` has a value but pinned
      * host memory is not supported on this system.
@@ -197,7 +202,8 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
         std::optional<std::filesystem::path> spill_directory = std::nullopt,
         Duration memory_reserve_timeout = std::chrono::milliseconds{100},
         AllowOverbooking allow_overbooking_by_default = AllowOverbooking::YES,
-        std::size_t max_reservation_events = 1000000
+        std::size_t max_reservation_events = 1000000,
+        std::optional<SpillCompressionSettings> spill_compression = std::nullopt
     );
 
     /**
@@ -695,6 +701,14 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
      * If the Buffer already resides in the target memory type, a cheap move is performed.
      * Otherwise, the Buffer is copied to the target memory using its own CUDA stream.
      *
+     * EXPERIMENTAL: when spill compression is enabled (see `spill_compression()`), a
+     * `DEVICE` buffer of at least `min_bytes` is compressed on the device before it is
+     * copied to `HOST`/`PINNED_HOST`/`DISK`, unless the compressed size is at least
+     * `max_ratio` of the original. Only `storage_size()` bytes are allocated in the
+     * target and consumed from @p reservation; the remainder of the reservation is
+     * left for the caller to release. A compressed buffer moved back to `DEVICE` is
+     * decompressed; moved between `HOST`, `PINNED_HOST` and `DISK` it stays compressed.
+     *
      * @param buffer Buffer to move. Only consumed on success: if the move throws, e.g.
      * because the allocation in the target memory type or the copy fails, @p buffer and
      * @p reservation are left unchanged, so the caller still owns the data and can retry
@@ -718,6 +732,11 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
      * If none of them fits, the last memory type is overbooked if
      * `allow_overbooking_by_default()` allows it. The move may block the calling
      * thread.
+     *
+     * EXPERIMENTAL: a compressed buffer (see `Buffer::is_compressed()`) is always
+     * decompressed first, through a device round trip that may overbook device memory,
+     * and the result is never re-compressed. Communicators cannot send compressed
+     * bytes, so this is what makes a spilled buffer sendable again.
      *
      * @param buffer The buffer. Must not be `nullptr`. Only consumed on success, so a
      * caller-owned `unique_ptr` is unchanged if the move throws. A temporary still
@@ -845,6 +864,15 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
         return max_reservation_events_;
     }
 
+    /**
+     * @brief EXPERIMENTAL spill compression settings, see `spill_compression.hpp`.
+     *
+     * @return The settings; `enabled == false` means buffers are spilled raw.
+     */
+    [[nodiscard]] SpillCompressionSettings const& spill_compression() const noexcept {
+        return spill_compression_;
+    }
+
   private:
     /**
      * @brief Allocate a buffer of @p mem_type without consuming any reservation.
@@ -878,7 +906,69 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
         std::shared_ptr<DiskResource> disk_resource,
         Duration memory_reserve_timeout,
         AllowOverbooking allow_overbooking_by_default,
-        std::size_t max_reservation_events
+        std::size_t max_reservation_events,
+        SpillCompressionSettings spill_compression
+    );
+
+    /**
+     * @brief Implementation of `move()`.
+     *
+     * @param buffer Buffer to move.
+     * @param reservation Memory reservation used if a copy is required.
+     * @param allow_compression Whether a `DEVICE` source may be compressed. Always true
+     * for the public `move()`; false when the result must stay raw (e.g. when making a
+     * buffer sendable in `ensure_memory_type()`). A compressed source is always
+     * handled regardless of this flag.
+     * @return The moved buffer.
+     */
+    std::unique_ptr<Buffer> move_impl(
+        std::unique_ptr<Buffer>&& buffer,
+        MemoryReservation& reservation,
+        bool allow_compression
+    );
+
+    /**
+     * @brief EXPERIMENTAL: the compressing/decompressing paths of `move_impl()`.
+     *
+     * Handles (a) `DEVICE` -> {`HOST`, `PINNED_HOST`, `DISK`} with compression, when
+     * allowed and worthwhile, and (b) any move whose source is compressed.
+     *
+     * Like the raw path of `move_impl()`, this neither consumes @p buffer nor touches a
+     * reservation: the caller releases @p consumed bytes from its reservation and
+     * destroys the source once a buffer has been returned.
+     *
+     * @param buffer Buffer to move.
+     * @param to Target memory type.
+     * @param allow_compression Whether a `DEVICE` source may be compressed.
+     * @param[out] consumed Bytes the returned buffer occupies in @p to. Only set when a
+     * buffer is returned.
+     * @return The moved buffer, or `nullptr` if the raw copy path should be used.
+     */
+    std::unique_ptr<Buffer> move_compressed(
+        Buffer& buffer, MemoryType to, bool allow_compression, std::size_t& consumed
+    );
+
+    /**
+     * @brief Allocate a compressed host buffer of `storage_size` stored bytes. Does not
+     * consume a reservation.
+     */
+    std::unique_ptr<Buffer> make_compressed_host_buffer(
+        MemoryType mem_type,
+        std::size_t logical_size,
+        std::size_t storage_size,
+        SpillCompressionAlgo algo,
+        cuda::stream_ref stream
+    );
+
+    /**
+     * @brief Allocate a compressed disk buffer of `storage_size` stored bytes. Does not
+     * consume a reservation.
+     */
+    std::unique_ptr<Buffer> make_compressed_disk_buffer(
+        std::size_t logical_size,
+        std::size_t storage_size,
+        SpillCompressionAlgo algo,
+        cuda::stream_ref stream
     );
 
     mutable std::mutex mutex_;
@@ -900,6 +990,8 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
     std::mutex recording_mutex_;
     std::atomic<bool> recording_enabled_{false};
     std::uint64_t next_recording_session_id_{1};
+
+    SpillCompressionSettings spill_compression_;
 };
 
 static_assert(StatisticsProvider<BufferResource>);
